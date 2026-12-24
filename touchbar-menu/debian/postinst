@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+	systemctl daemon-reload || true
+	# The brightness square is optional: only an enabled one is restarted.
+	if systemctl is-enabled -q touchbar-level.service 2>/dev/null; then
+		systemctl restart touchbar-level.service || true
+	fi
+fi

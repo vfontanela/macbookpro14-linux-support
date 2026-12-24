@@ -24,6 +24,7 @@ All files are in the [latest release](https://github.com/vfontanela/macbookpro14
 | [Wi-Fi: 2.4 and 5 GHz](wifi-bcm43602/) | | ✓ | `brcmfmac43602-mbp14-2-nvram-2.0-1.noarch.rpm` | `brcmfmac43602-mbp14-2-nvram_2.0-1_all.deb` |
 | [FaceTime camera](camera/) | ✓ | | `macbook-facetimehd-dkms-0.7.2.git20260929-1.fc45.noarch.rpm` | `macbook-facetimehd-dkms_0.7.2.git20260929-1_all.deb` |
 | [Touch Bar and Touch ID](touchid/) | | ✓ | `t1bridge-0.1.12-fedora-45-packages.tar.gz` | `t1bridge-0.1.12-debian-13-packages.tar.gz`, `t1bridge-0.1.12-ubuntu-26.04-packages.tar.gz` |
+| [Touch Bar menu](touchbar-menu/) (addition to Touch Bar and Touch ID) | | ✓ | — | `t1bridge-touchbar-menu_1.0-1_amd64.deb` |
 | [Touch Bar only (older driver)](touchbar/) | | ✓ | `mbp-t1-touchbar-dkms-1.0-4.noarch.rpm` | `mbp-t1-touchbar-dkms_1.0-4_all.deb` |
 
 On the 14,2 the camera already works without a package. Pick **one** Touch Bar
@@ -68,6 +69,7 @@ kernel updates.
 | Wi-Fi 14,2 | MacBookPro14,2, Fedora 44 and 45, both bands. |
 | Camera 14,1 | MacBookPro14,1, Fedora 44. |
 | Touch Bar and Touch ID | MacBookPro14,2, Fedora 45: Touch Bar, enrollment, sudo with the fingerprint. Debian 13 and Ubuntu 26.04 packages only tested in containers. |
+| Touch Bar menu | MacBookPro13,3, Debian 13. |
 | Touch Bar (older driver) | MacBookPro14,2, Fedora 44; builds on Debian 13 and Ubuntu 26.04. |
 
 Every package was also installed, built and removed in Fedora 45, Debian 13
@@ -79,7 +81,7 @@ a key you enroll (`mokutil`).
 
 ```bash
 bash build.sh                  # everything, into dist/
-bash build.sh audio touchbar   # only some: audio wifi-bcm4350 wifi-bcm43602 touchbar camera touchid
+bash build.sh audio touchbar   # only some: audio wifi-bcm4350 wifi-bcm43602 touchbar camera touchid touchbar-menu
 ```
 
 Needs podman or docker; all builds run in containers.

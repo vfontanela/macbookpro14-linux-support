@@ -1,0 +1,671 @@
+diff --git a/crates/t1-touchbar/src/builtin_renderer.rs b/crates/t1-touchbar/src/builtin_renderer.rs
+index 90cead9..0011696 100644
+--- a/crates/t1-touchbar/src/builtin_renderer.rs
++++ b/crates/t1-touchbar/src/builtin_renderer.rs
+@@ -23,10 +23,55 @@ use crate::framebuffer::Xrgb8888Frame;
+ use crate::gesture::{DisplayContact, GestureEngine, GestureSettings};
+ use crate::overlay_state::{OverlayState, OverlayWatcher};
+ use crate::stock_slice::{
+-    FunctionKey, StepDirection, StockAction, StockBar, StockCapabilities, StockLevels,
++    CustomRow, FunctionKey, StepDirection, StockAction, StockBar, StockCapabilities, StockLevels,
+ };
+ use crate::touch_id_overlay::TouchIdOverlay;
+ 
++/// User preferences for the bar; the default is the original behavior.
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub struct BarConfig {
++    /// Show F1 to F12 as the main row.
++    pub functions_first: bool,
++    /// A press of Fn switches the row instead of showing the other one while held.
++    pub fn_switches: bool,
++    pub custom: Option<CustomRow>,
++}
++
++impl BarConfig {
++    /// Reads `key=value` lines; unknown lines are ignored.
++    #[must_use]
++    pub fn parse(text: &str) -> Self {
++        let mut row = CustomRow {
++            display: true,
++            keyboard: true,
++            switch: true,
++        };
++        let mut config = Self::default();
++        for line in text.lines() {
++            let Some((key, value)) = line.trim().split_once('=') else {
++                continue;
++            };
++            match key {
++                "main" => config.functions_first = value == "fkeys",
++                "fn" => config.fn_switches = value == "press",
++                "display" => row.display = value != "off",
++                "keyboard" => row.keyboard = value != "off",
++                "switch" => row.switch = value != "off",
++                _ => {}
++            }
++        }
++        config.custom = Some(row);
++        config
++    }
++}
++
++static CONFIG: std::sync::OnceLock<BarConfig> = std::sync::OnceLock::new();
++
++/// Sets the preferences for this process. Only the first call counts.
++pub fn configure(config: BarConfig) {
++    let _ = CONFIG.set(config);
++}
++
+ const BUFFER_ID: u32 = 1;
+ const FIRST_FRAME_ID: u64 = 1;
+ const MAX_PENDING_REQUESTS: usize = 64;
+@@ -104,6 +149,7 @@ fn run_once(provider: Option<&DesktopProvider>) -> Result<(), BuiltinRendererErr
+         request_ids,
+         stock_capabilities(features, ack.minor),
+     )?;
++    session.use_config(CONFIG.get().copied().unwrap_or_default());
+     session.register(&connection)?;
+     let overlay_watcher = OverlayWatcher::start();
+     let clock = Instant::now();
+@@ -414,6 +460,12 @@ impl RendererSession {
+         })
+     }
+ 
++    fn use_config(&mut self, config: BarConfig) {
++        self.stock = self.stock.with_custom(config.custom);
++        self.input.stock = self.stock;
++        self.input.config = config;
++    }
++
+     fn register(&mut self, connection: &HardwareConnection) -> Result<(), BuiltinRendererError> {
+         let request_id = self.allocate_request(PendingRequest::Register)?;
+         let message = Envelope {
+@@ -659,6 +711,11 @@ impl RendererSession {
+                     connection,
+                 )
+             }
++            StockAction::SwitchRow => {
++                self.input.switched = !self.input.switched;
++                self.dirty = true;
++                Ok(())
++            }
+             StockAction::ToggleMute => {
+                 self.levels.muted = !self.levels.muted;
+                 self.dirty = true;
+@@ -752,7 +809,7 @@ impl RendererSession {
+             self.frame.as_mut_slice(),
+         )
+         .map_err(|_| BuiltinRendererError::Frame)?;
+-        let fn_visible = self.input.fn_pressed() && self.overlay_visual_state.is_none();
++        let fn_visible = self.input.functions_shown() && self.overlay_visual_state.is_none();
+         self.stock
+             .render_pressed(&mut frame, fn_visible, self.levels, self.input.pressed())
+             .map_err(|_| BuiltinRendererError::Frame)?;
+@@ -930,7 +987,8 @@ impl RendererSession {
+             self.dimensions.height(),
+             capabilities,
+         )
+-        .map_err(|_| BuiltinRendererError::Negotiation)?;
++        .map_err(|_| BuiltinRendererError::Negotiation)?
++        .with_custom(self.stock.custom());
+         self.stock = stock;
+         self.input.set_stock(stock);
+         self.levels.volume = state.volume;
+@@ -1014,6 +1072,9 @@ struct InputInterpreter {
+     touch_id: TouchIdOverlay,
+     gestures: GestureEngine,
+     fn_pressed: bool,
++    fn_seen: bool,
++    switched: bool,
++    config: BarConfig,
+     wait_for_touch_release: bool,
+     pressed: Option<StockAction>,
+     repeat: Option<RepeatState>,
+@@ -1038,6 +1099,9 @@ impl InputInterpreter {
+             touch_id,
+             gestures: GestureEngine::new(settings),
+             fn_pressed: false,
++            fn_seen: false,
++            switched: false,
++            config: BarConfig::default(),
+             wait_for_touch_release: false,
+             pressed: None,
+             repeat: None,
+@@ -1045,10 +1109,16 @@ impl InputInterpreter {
+         })
+     }
+ 
++    #[cfg(test)]
+     const fn fn_pressed(&self) -> bool {
+         self.fn_pressed
+     }
+ 
++    const fn functions_shown(&self) -> bool {
++        let held = self.fn_pressed && !self.config.fn_switches;
++        self.config.functions_first ^ self.switched ^ held
++    }
++
+     const fn pressed(&self) -> Option<StockAction> {
+         self.pressed
+     }
+@@ -1082,7 +1152,17 @@ impl InputInterpreter {
+         now: Duration,
+     ) -> Result<InputOutcome, BuiltinRendererError> {
+         let mut redraw = self.fn_pressed != frame.fn_pressed;
++        if frame.fn_pressed && !self.fn_pressed {
++            if !self.fn_seen {
++                eprintln!("t1-touchbar: Fn key received");
++                self.fn_seen = true;
++            }
++            if self.config.fn_switches {
++                self.switched = !self.switched;
++            }
++        }
+         self.fn_pressed = frame.fn_pressed;
++        let functions = self.functions_shown();
+         let contacts = frame
+             .contacts
+             .iter()
+@@ -1094,9 +1174,9 @@ impl InputInterpreter {
+             .filter(|contact| {
+                 !self
+                     .touch_id
+-                    .covers_contact(**contact, overlay_state, self.fn_pressed)
++                    .covers_contact(**contact, overlay_state, functions)
+             })
+-            .and_then(|contact| self.stock.action_at(*contact, self.fn_pressed));
++            .and_then(|contact| self.stock.action_at(*contact, functions));
+         redraw |= self.pressed != pressed;
+         if self.pressed != pressed {
+             if pressed.is_none()
+@@ -1128,9 +1208,9 @@ impl InputInterpreter {
+                 self.repeat = None;
+                 self.suppress_tap = None;
+             }
+-            let cancels =
+-                self.touch_id
+-                    .cancellation_for_gesture(gesture, overlay_state, self.fn_pressed);
++            let cancels = self
++                .touch_id
++                .cancellation_for_gesture(gesture, overlay_state, functions);
+             if overlay_state.is_some() && matches!(gesture, crate::gesture::Gesture::Press(_)) {
+                 emit(Record::new(
+                     Component::Renderer,
+@@ -1146,11 +1226,11 @@ impl InputInterpreter {
+             if let crate::gesture::Gesture::Tap(contact) = gesture
+                 && self
+                     .touch_id
+-                    .covers_contact(contact, overlay_state, self.fn_pressed)
++                    .covers_contact(contact, overlay_state, functions)
+             {
+                 continue;
+             }
+-            let Some(action) = self.stock.action_for_gesture(gesture, self.fn_pressed) else {
++            let Some(action) = self.stock.action_for_gesture(gesture, functions) else {
+                 continue;
+             };
+             if self.suppress_tap == Some(action) {
+@@ -1230,7 +1310,8 @@ const fn action_key(action: StockAction) -> Option<KeyCode> {
+         | StockAction::StepVolume(_)
+         | StockAction::MediaPrevious
+         | StockAction::MediaPlayPause
+-        | StockAction::MediaNext => return None,
++        | StockAction::MediaNext
++        | StockAction::SwitchRow => return None,
+     })
+ }
+ 
+@@ -1239,6 +1320,43 @@ mod tests {
+     use super::*;
+     use std::os::unix::net::UnixStream;
+ 
++    #[test]
++    fn preferences_choose_the_row() {
++        let config = BarConfig::parse("main=fkeys\nfn=press\nkeyboard=off\nnonsense\n");
++        assert!(config.functions_first && config.fn_switches);
++        assert_eq!(
++            config.custom,
++            Some(CustomRow {
++                display: true,
++                keyboard: false,
++                switch: true
++            })
++        );
++        assert_eq!(
++            BarConfig::parse("").custom,
++            Some(CustomRow {
++                display: true,
++                keyboard: true,
++                switch: true
++            })
++        );
++        for (first, switches, held, released) in [
++            (false, false, true, false),
++            (true, false, false, true),
++            (false, true, true, true),
++            (true, true, false, false),
++        ] {
++            let mut bar = new_interpreter();
++            bar.config.functions_first = first;
++            bar.config.fn_switches = switches;
++            assert_eq!(bar.functions_shown(), first);
++            bar.ingest(&input(1, true, Vec::new()), None).unwrap();
++            assert_eq!(bar.functions_shown(), held);
++            bar.ingest(&input(2, false, Vec::new()), None).unwrap();
++            assert_eq!(bar.functions_shown(), released);
++        }
++    }
++
+     mod display_power;
+ 
+     fn dimensions() -> DisplayDimensions {
+diff --git a/crates/t1-touchbar/src/main.rs b/crates/t1-touchbar/src/main.rs
+index 1072ebf..974dc7b 100644
+--- a/crates/t1-touchbar/src/main.rs
++++ b/crates/t1-touchbar/src/main.rs
+@@ -1,72 +1,38 @@
+-use std::env;
+ use std::path::PathBuf;
+-use std::process::ExitCode;
+ 
+-use t1_touchbar::builtin_renderer;
+-use t1_touchbar::desktop_provider::{
+-    PROVIDER_ENVIRONMENT, RendererFallback, notify_renderer_fallback, resolve_provider_path,
+-};
+-use t1_touchbar::renderer_launcher::{
+-    RendererFallbackNotifier, RendererFallbackReason, StdRendererProcessRuntime,
+-    renderer_selection_path, resolve_xdg_config_home, run_selected_or_builtin,
+-};
++use t1_touchbar::builtin_renderer::{self, BarConfig};
++use t1_touchbar::framebuffer::Xrgb8888Frame;
++use t1_touchbar::stock_slice::{StockBar, StockCapabilities, StockLevels};
+ 
+-struct DesktopFallbackNotifier {
+-    provider_path: Option<PathBuf>,
+-}
+-
+-impl RendererFallbackNotifier for DesktopFallbackNotifier {
+-    type Error = ();
+-
+-    fn notify(&mut self, reason: RendererFallbackReason) -> Result<(), Self::Error> {
+-        let provider_reason = match reason {
+-            RendererFallbackReason::SelectionUnavailable => RendererFallback::SelectionUnavailable,
+-            RendererFallbackReason::SelectionExited => RendererFallback::SelectionExited,
+-        };
+-        if self
+-            .provider_path
+-            .as_deref()
+-            .is_some_and(|path| notify_renderer_fallback(path, provider_reason))
+-        {
+-            return Ok(());
++fn main() {
++    let directory = std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
++    let text = directory
++        .and_then(|path| std::fs::read_to_string(path.join("t1bridge/bar.conf")).ok())
++        .unwrap_or_default();
++    let config = BarConfig::parse(&text);
++    // --preview FILE writes both rows as raw 2170x60 BGRX pictures.
++    if let Some(path) = std::env::args_os()
++        .skip_while(|word| word != "--preview")
++        .nth(1)
++    {
++        let bar = StockBar::new(
++            2170,
++            60,
++            StockCapabilities::DISPLAY_BRIGHTNESS | StockCapabilities::KEYBOARD_BACKLIGHT,
++        )
++        .expect("size")
++        .with_custom(config.custom);
++        let mut pixels = vec![0_u8; 2170 * 60 * 4 * 2];
++        for (index, half) in pixels.chunks_mut(2170 * 60 * 4).enumerate() {
++            let mut frame = Xrgb8888Frame::new(2170, 60, 2170 * 4, half).expect("frame");
++            bar.render(&mut frame, index == 1, StockLevels::default())
++                .expect("draw");
+         }
+-        let diagnostic = match reason {
+-            RendererFallbackReason::SelectionUnavailable => {
+-                "selected renderer unavailable; using built-in"
+-            }
+-            RendererFallbackReason::SelectionExited => "selected renderer exited; using built-in",
+-        };
+-        eprintln!("t1-touchbar: {diagnostic}");
+-        Ok(())
+-    }
+-}
+-
+-fn main() -> ExitCode {
+-    if run().is_ok() {
+-        ExitCode::SUCCESS
+-    } else {
+-        eprintln!("t1-touchbar: selected renderer supervision failed");
+-        ExitCode::FAILURE
++        std::fs::write(path, pixels).expect("write");
++        return;
+     }
+-}
+-
+-fn run() -> Result<(), ()> {
+-    let xdg = env::var_os("XDG_CONFIG_HOME");
+-    let home = env::var_os("HOME");
+-    let provider_value = env::var_os(PROVIDER_ENVIRONMENT);
+-    let provider_path = resolve_provider_path(provider_value.as_deref());
+-    let mut notifier = DesktopFallbackNotifier {
+-        provider_path: provider_path.clone(),
+-    };
+-    let Some(config_home) = resolve_xdg_config_home(xdg.as_deref(), home.as_deref()) else {
+-        let _ = notifier.notify(RendererFallbackReason::SelectionUnavailable);
+-        builtin_renderer::run_forever(provider_path.as_deref());
+-        return Ok(());
+-    };
+-    let selection = renderer_selection_path(&config_home);
+-    let mut runtime = StdRendererProcessRuntime;
+-    run_selected_or_builtin(&selection, &mut runtime, &mut notifier, || {
+-        builtin_renderer::run_forever(provider_path.as_deref());
+-    })
+-    .map_err(|_| ())
++    builtin_renderer::configure(config);
++    builtin_renderer::run_forever(None);
+ }
+diff --git a/crates/t1-touchbar/src/stock_labels.rs b/crates/t1-touchbar/src/stock_labels.rs
+index e66adc2..278db03 100644
+--- a/crates/t1-touchbar/src/stock_labels.rs
++++ b/crates/t1-touchbar/src/stock_labels.rs
+@@ -395,3 +395,67 @@ pub(crate) const F12: AlphaMask = AlphaMask {
+     height: 18,
+     pixels: F12_PIXELS,
+ };
++// F1 and F12 joined by a dash.
++const FKEYS_PIXELS: &[u8] = &[
++    19, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 203, 0, 0, 0, 0, 8, 150, 255, 255, 255,
++    39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 203, 0, 0, 0, 0, 8, 150, 255, 255, 255, 39, 0, 0, 0, 0, 0, 54, 169,
++    214, 244, 209, 162, 42, 0, 0, 0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 203, 0,
++    0, 0, 42, 211, 255, 255, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 203, 0, 0, 0, 42, 211, 255, 255,
++    255, 255, 39, 0, 0, 0, 0, 138, 253, 255, 255, 255, 255, 255, 251, 116, 0, 0, 19, 255, 255, 182,
++    75, 75, 75, 75, 75, 75, 75, 60, 0, 0, 94, 246, 255, 243, 196, 255, 255, 39, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 182, 75, 75, 75, 75, 75, 75, 75, 60,
++    0, 0, 94, 246, 255, 243, 196, 255, 255, 39, 0, 0, 0, 86, 255, 255, 217, 105, 75, 118, 232, 255,
++    253, 65, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 191, 255, 211, 40, 123, 255, 255,
++    39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 191, 255, 211, 40, 123, 255, 255, 39, 0, 0, 0, 221, 255, 223, 11, 0, 0, 0,
++    31, 240, 255, 186, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 191, 158, 9, 0, 123,
++    255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 191, 158, 9, 0, 123, 255, 255, 39, 0, 0, 16, 255, 255, 122, 0, 0,
++    0, 0, 0, 164, 255, 238, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 53, 0, 0, 0, 123,
++    255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 53, 0, 0, 0, 123, 255, 255, 39, 0, 0, 19, 99, 99, 35, 0, 0, 0, 0,
++    0, 148, 255, 249, 2, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255,
++    255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 210,
++    255, 205, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 93, 255, 255, 100,
++    0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255,
++    39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43,
++    243, 255, 199, 4, 0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0,
++    123, 255, 255, 39, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
++    0, 0, 0, 0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 123,
++    255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 29, 227, 255, 239, 33, 0, 0, 19, 255, 255, 182, 75, 75,
++    75, 75, 75, 75, 75, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 255, 255, 255, 255,
++    255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 19, 255, 255, 182, 75, 75, 75, 75, 75,
++    75, 75, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 22, 216, 255, 247, 62, 0,
++    0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 16, 207, 255, 252, 80, 0, 0, 0, 0,
++    19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 11, 198, 255, 254, 98, 0, 0, 0, 0, 0, 19, 255,
++    255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 7, 188, 255, 255, 113, 0, 0, 0, 0, 0, 0, 19, 255, 255,
++    151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    123, 255, 255, 39, 0, 0, 0, 4, 177, 255, 255, 129, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123,
++    255, 255, 39, 0, 0, 2, 166, 255, 255, 203, 72, 71, 71, 71, 71, 71, 71, 23, 19, 255, 255, 151,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123,
++    255, 255, 39, 0, 0, 51, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 83, 19, 255,
++    255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, 255, 255, 39, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 255, 255, 151, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++    0, 0, 123, 255, 255, 39, 0, 0, 51, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 83,
++];
++pub(crate) const FKEYS: AlphaMask = AlphaMask {
++    width: 80,
++    height: 18,
++    pixels: FKEYS_PIXELS,
++};
+diff --git a/crates/t1-touchbar/src/stock_slice.rs b/crates/t1-touchbar/src/stock_slice.rs
+index 4c0ae87..bd7fc1a 100644
+--- a/crates/t1-touchbar/src/stock_slice.rs
++++ b/crates/t1-touchbar/src/stock_slice.rs
+@@ -103,6 +103,7 @@ pub enum StockAction {
+     MediaPrevious,
+     MediaPlayPause,
+     MediaNext,
++    SwitchRow,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -217,12 +218,21 @@ struct LaidOutControl {
+     bounds: Rectangle,
+ }
+ 
++/// User-selected buttons for the normal row. Without one, the original layout is used.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct CustomRow {
++    pub display: bool,
++    pub keyboard: bool,
++    pub switch: bool,
++}
++
+ /// Pure fixed-geometry layout and hit testing for the maintained default.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct StockBar {
+     width: u32,
+     height: u32,
+     capabilities: StockCapabilities,
++    custom: Option<CustomRow>,
+ }
+ 
+ impl StockBar {
+@@ -241,10 +251,39 @@ impl StockBar {
+                 width,
+                 height,
+                 capabilities,
++                custom: None,
+             })
+         }
+     }
+ 
++    #[must_use]
++    pub const fn with_custom(mut self, custom: Option<CustomRow>) -> Self {
++        self.custom = custom;
++        self
++    }
++
++    #[must_use]
++    pub const fn custom(self) -> Option<CustomRow> {
++        self.custom
++    }
++
++    fn switch_shown(self) -> bool {
++        self.custom.is_some_and(|row| row.switch)
++    }
++
++    fn switch_bounds(self) -> Rectangle {
++        Rectangle {
++            x: self.scaled_x(1_988),
++            y: self.scaled_y(PLATE_Y),
++            width: self.scaled_x(182).max(1),
++            height: self.scaled_y(PLATE_HEIGHT).max(1),
++        }
++    }
++
++    fn function_slots(self) -> u32 {
++        FUNCTION_SLOT_COUNT + u32::from(self.switch_shown())
++    }
++
+     #[must_use]
+     pub const fn width(self) -> u32 {
+         self.width
+@@ -319,6 +358,9 @@ impl StockBar {
+         if contains(self.escape_bounds(), x, y) {
+             return Some(StockAction::Escape);
+         }
++        if self.switch_shown() && contains(self.switch_bounds(), x, y) {
++            return Some(StockAction::SwitchRow);
++        }
+         self.normal_controls()
+             .into_iter()
+             .find(|item| self.control_available(item.control) && contains(item.bounds, x, y))
+@@ -342,6 +384,11 @@ impl StockBar {
+             let symbol = control_symbol(item.control);
+             stock_art::draw_symbol(frame, item.bounds, symbol, LABEL)?;
+         }
++        if self.switch_shown() {
++            let bounds = self.switch_bounds();
++            self.draw_plate(frame, bounds, StockAction::SwitchRow, pressed)?;
++            stock_art::draw_label(frame, bounds, stock_labels::FKEYS, LABEL)?;
++        }
+         Ok(())
+     }
+ 
+@@ -350,13 +397,18 @@ impl StockBar {
+         frame: &mut Xrgb8888Frame<'_>,
+         pressed: Option<StockAction>,
+     ) -> Result<(), StockSliceError> {
+-        for slot in 0..FUNCTION_SLOT_COUNT {
+-            let bounds = self.function_slot(slot);
++        let count = self.function_slots();
++        for slot in 0..count {
++            let bounds = self.function_slot_of(slot, count);
+             if bounds.width == 0 {
+                 continue;
+             }
+             let action = function_action(slot).ok_or(StockSliceError::InvalidGeometry)?;
+             self.draw_plate(frame, bounds, action, pressed)?;
++            if action == StockAction::SwitchRow {
++                stock_art::draw_symbol(frame, bounds, Symbol::DisplayUp, LABEL)?;
++                continue;
++            }
+             stock_art::draw_label(frame, bounds, function_label(action)?, LABEL)?;
+         }
+         Ok(())
+@@ -387,10 +439,10 @@ impl StockBar {
+             return None;
+         }
+         let slot = u32::try_from(
+-            u64::from(x) * u64::from(FUNCTION_SLOT_COUNT) / u64::from(self.active_right()),
++            u64::from(x) * u64::from(self.function_slots()) / u64::from(self.active_right()),
+         )
+         .ok()?;
+-        let bounds = self.function_slot(slot);
++        let bounds = self.function_slot_of(slot, self.function_slots());
+         contains(bounds, x, y)
+             .then(|| function_action(slot))
+             .flatten()
+@@ -401,9 +453,13 @@ impl StockBar {
+     }
+ 
+     fn function_slot(self, slot: u32) -> Rectangle {
++        self.function_slot_of(slot, FUNCTION_SLOT_COUNT)
++    }
++
++    fn function_slot_of(self, slot: u32, count: u32) -> Rectangle {
+         let active_right = self.active_right();
+-        let left = ceiling_partition(slot, active_right, FUNCTION_SLOT_COUNT);
+-        let right = ceiling_partition(slot + 1, active_right, FUNCTION_SLOT_COUNT);
++        let left = ceiling_partition(slot, active_right, count);
++        let right = ceiling_partition(slot + 1, active_right, count);
+         let inset = self.scaled_x(5).min((right - left) / 2);
+         let left_inset = if slot == 0 { 0 } else { inset };
+         Rectangle {
+@@ -415,8 +471,27 @@ impl StockBar {
+     }
+ 
+     fn normal_controls(self) -> Vec<LaidOutControl> {
++        let mut left = 194;
+         NORMAL_CONTROLS
+             .into_iter()
++            .filter_map(|mut item| {
++                let Some(row) = self.custom else {
++                    return Some(item);
++                };
++                let (shown, last) = match item.control {
++                    Control::DisplayDown => (row.display, false),
++                    Control::DisplayUp => (row.display, true),
++                    Control::KeyboardDown => (row.keyboard, false),
++                    Control::KeyboardUp => (row.keyboard, true),
++                    _ => (false, false),
++                };
++                if !shown {
++                    return None;
++                }
++                item.x = left;
++                left += item.width + if last { 36 } else { 8 };
++                Some(item)
++            })
+             .map(|item| LaidOutControl {
+                 control: item.control,
+                 bounds: Rectangle {
+@@ -536,6 +611,7 @@ const fn function_action(slot: u32) -> Option<StockAction> {
+         10 => StockAction::Function(FunctionKey::F10),
+         11 => StockAction::Function(FunctionKey::F11),
+         12 => StockAction::Function(FunctionKey::F12),
++        13 => StockAction::SwitchRow,
+         _ => return None,
+     })
+ }
+@@ -686,6 +762,46 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn custom_rows_offer_only_the_selected_buttons() {
++        let bar = StockBar::new(NATIVE_WIDTH, NATIVE_HEIGHT, all()).unwrap();
++        let hit =
++            |bar: StockBar, x: f64, functions| bar.action_for_gesture(tap(x, 30.0), functions);
++        let row = |display, keyboard, switch| {
++            bar.with_custom(Some(CustomRow {
++                display,
++                keyboard,
++                switch,
++            }))
++        };
++        assert_eq!(
++            hit(row(true, true, true), 2_080.0, false),
++            Some(StockAction::SwitchRow)
++        );
++        assert_eq!(
++            hit(row(true, true, true), 2_100.0, true),
++            Some(StockAction::SwitchRow)
++        );
++        assert_eq!(
++            hit(row(true, true, true), 2_000.0, true),
++            Some(StockAction::Function(FunctionKey::F12))
++        );
++        assert_eq!(hit(row(true, true, false), 2_080.0, false), None);
++        assert_eq!(
++            hit(row(true, true, false), 2_080.0, true),
++            Some(StockAction::Function(FunctionKey::F12))
++        );
++        assert_eq!(
++            hit(row(false, true, true), 280.0, false),
++            Some(StockAction::StepKeyboardBacklight(StepDirection::Down))
++        );
++        assert_eq!(hit(row(false, false, true), 280.0, false), None);
++        assert_eq!(
++            hit(row(false, false, false), 20.0, false),
++            Some(StockAction::Escape)
++        );
++    }
++
+     #[test]
+     fn geometry_mismatch_is_atomic() {
+         let bar = StockBar::new(10, 2, StockCapabilities::default()).unwrap();

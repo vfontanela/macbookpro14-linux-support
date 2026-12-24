@@ -1,0 +1,18 @@
+[Unit]
+Description=Brightness level on the text console
+
+[Service]
+ExecStart=/usr/lib/t1bridge-touchbar-menu/touchbar-level.py
+DynamicUser=yes
+SupplementaryGroups=video
+DevicePolicy=closed
+DeviceAllow=char-fb rw
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
