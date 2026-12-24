@@ -1,5 +1,17 @@
 # Changelog
 
+## Debian `0.1.12-3` — Debian 13 kernel 6.12
+
+- Debian 13: `t1bridge-dkms` builds on the release's own kernel 6.12.
+  `appletbdrm` skips `drm_dev_set_dma_dev()` before Linux 6.16, and the patched
+  `uvcvideo` is left out on 6.12, where the kernel's own driver stays in use.
+  Newer kernels build all four modules as before.
+
+Tested: `dkms install` on 6.12.122+deb13 and 7.3.4+deb13 (backports) in a
+Debian 13 container. An equivalent hand-made package runs on a MacBookPro13,3
+with Debian 13 and kernel 6.12.122: Touch Bar, enrollment, `verify-match`, sudo
+with the fingerprint.
+
 ## T1Bridge 0.1.12 port, preview.2 — Fedora `0.1.12-4`, Debian/Ubuntu `0.1.12-2`
 
 Addresses the packaging findings of the preview.1 review. Only the
