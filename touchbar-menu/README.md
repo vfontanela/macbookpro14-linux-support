@@ -52,3 +52,5 @@ uses its own renderer again.
 ```bash
 bash touchbar-menu/build.sh OUTDIR
 ```
+
+License: MIT, the same as T1Bridge (its `LICENSE` is installed with the package).
