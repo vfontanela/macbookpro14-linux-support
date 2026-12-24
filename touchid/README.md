@@ -11,7 +11,9 @@ Portuguese are in [docs/pt-BR](docs/pt-BR/).
 > (kernel 7.2.11): Touch Bar, enrollment, `verify-match`, sudo with the
 > fingerprint, sudo with the password when the sensor is not touched, and the
 > upgrade from preview.1 to preview.2.
-> The Debian/Ubuntu packages build and install in clean containers but have
+> Debian 13 (kernel 6.12) was run on one MacBookPro13,3: Touch Bar, enrollment,
+> `verify-match`, sudo with the fingerprint; the camera was not tested there.
+> The Ubuntu packages build and install in clean containers but have
 > **not been run on hardware**. Lock screen/GDM, password fallback with the
 > service stopped, suspend/resume and other models are unverified.
 

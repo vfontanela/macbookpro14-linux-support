@@ -8,7 +8,7 @@ set -euo pipefail
 : "${TARGET:?}" "${MAINTAINER:?}"
 export DEBIAN_FRONTEND=noninteractive DEBEMAIL="$MAINTAINER" DEBFULLNAME="T1Bridge packaging"
 version=$(sed -n 's/^Version:[[:space:]]*//p' /src/packaging/fedora/t1bridge.spec)
-deb_version="$version-${DEB_REVISION:-2}~${TARGET//-/}"
+deb_version="$version-${DEB_REVISION:-3}~${TARGET//-/}"
 pkgdir=/src/packaging/debian
 work=/build
 mkdir -p "$work" /out
@@ -36,6 +36,11 @@ depends_of() { # binaries... -> "pkg1, pkg2" (shared-library packages, this rele
 # --- t1bridge ---------------------------------------------------------------------
 cp -a /src "$work/t1bridge-src"
 cd "$work/t1bridge-src"
+# Changes that only this release needs, such as an older kernel.
+for p in "$pkgdir/patches/$TARGET"/t1bridge-dkms-*.patch; do
+  [[ -e $p ]] || continue
+  patch -p1 < "$p"
+done
 for spec in \
     "t1-touchbar-hw t1-touchbar-hw --features service" \
     "t1-touchbar t1-touchbar" \

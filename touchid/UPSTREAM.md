@@ -22,8 +22,9 @@ overlaid on the pinned tree at build time:
 | `debian/patches/<release>/t1bridge-driver.patch` | Debian quilt patch | port of upstream `packaging/arch/libfprint-t1bridge/0001-Add-T1Bridge-fingerprint-driver.patch` |
 | `docs/pt-BR/{fedora,debian}.md` | `docs/` | new guides (Portuguese) |
 
-Local changes to T1Bridge itself: **none**. The C/Rust sources, kernel
-modules, systemd units and udev rules are used unchanged.
+Local changes to T1Bridge itself: only in the Debian 13 package, where
+`debian/patches/debian-13/t1bridge-dkms-linux-6.12.patch` lets the kernel modules
+build on Linux 6.12. Everything else is used unchanged.
 
 ## libfprint and fprintd
 

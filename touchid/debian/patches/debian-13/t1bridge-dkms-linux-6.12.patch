@@ -1,0 +1,58 @@
+diff --git a/kernel/appletbdrm-t1/appletbdrm.c b/kernel/appletbdrm-t1/appletbdrm.c
+index fd28853..c66b294 100644
+--- a/kernel/appletbdrm-t1/appletbdrm.c
++++ b/kernel/appletbdrm-t1/appletbdrm.c
+@@ -551,7 +551,9 @@ static int appletbdrm_probe(struct usb_interface *intf,
+ 
+ 	dma_dev = usb_intf_get_dma_device(intf);
+ 	if (dma_dev) {
+-		drm_dev_set_dma_dev(drm, dma_dev);
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
++		drm_dev_set_dma_dev(drm, dma_dev); /* only for buffer import */
++#endif
+ 		put_device(dma_dev);
+ 	} else {
+ 		drm_warn(drm, "buffer sharing not supported"); /* not an error */
+diff --git a/kernel/dkms/Makefile b/kernel/dkms/Makefile
+index 142e76e..3e51b3c 100644
+--- a/kernel/dkms/Makefile
++++ b/kernel/dkms/Makefile
+@@ -1,13 +1,15 @@
+ KDIR ?= /lib/modules/$(shell uname -r)/build
+ KERNEL_ROOT := $(abspath $(CURDIR)/..)
+ 
++WITH_UVCVIDEO ?= yes
++
+ .PHONY: all clean
+ 
+ all:
+ 	$(MAKE) -C $(KERNEL_ROOT)/t1-cfgsel KDIR=$(KDIR)
+ 	$(MAKE) -C $(KERNEL_ROOT)/appletbdrm-t1 KDIR=$(KDIR)
+ 	$(MAKE) -C $(KERNEL_ROOT)/apple-t1-ncm KDIR=$(KDIR)
+-	$(MAKE) -C $(KERNEL_ROOT)/uvcvideo-t1 KDIR=$(KDIR)
++	$(if $(WITH_UVCVIDEO),$(MAKE) -C $(KERNEL_ROOT)/uvcvideo-t1 KDIR=$(KDIR))
+ 
+ clean:
+ 	$(MAKE) -C $(KERNEL_ROOT)/t1-cfgsel KDIR=$(KDIR) clean
+diff --git a/kernel/dkms/dkms.conf b/kernel/dkms/dkms.conf
+index db03ee6..1264d87 100644
+--- a/kernel/dkms/dkms.conf
++++ b/kernel/dkms/dkms.conf
+@@ -15,8 +15,14 @@ BUILT_MODULE_NAME[2]="apple_t1_ncm"
+ BUILT_MODULE_LOCATION[2]="kernel/apple-t1-ncm"
+ DEST_MODULE_LOCATION[2]="/updates/dkms"
+ 
+-BUILT_MODULE_NAME[3]="uvcvideo"
+-BUILT_MODULE_LOCATION[3]="kernel/uvcvideo-t1"
+-DEST_MODULE_LOCATION[3]="/updates/dkms"
++# The patched uvcvideo needs newer media and USB APIs than Linux 6.12 has.
++case "$kernelver" in
++6.12.*) MAKE[0]+=" WITH_UVCVIDEO=" ;;
++*)
++	BUILT_MODULE_NAME[3]="uvcvideo"
++	BUILT_MODULE_LOCATION[3]="kernel/uvcvideo-t1"
++	DEST_MODULE_LOCATION[3]="/updates/dkms"
++	;;
++esac
+ 
+ AUTOINSTALL="yes"
