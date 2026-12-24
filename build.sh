@@ -2,13 +2,14 @@
 # Build every package of this repository into dist/ (or OUTDIR).
 #   bash build.sh [-o OUTDIR] [component ...]
 # Components: audio wifi-bcm4350 wifi-bcm43602 touchbar camera touchid
+#             touchbar-menu
 # (default: all). Needs podman or docker; everything builds in containers.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 out=$root/dist
 if [[ ${1:-} == -o ]]; then out=$(realpath -m "$2"); shift 2; fi
 components=("$@")
-[[ ${#components[@]} -gt 0 ]] || components=(audio wifi-bcm4350 wifi-bcm43602 touchbar camera touchid)
+[[ ${#components[@]} -gt 0 ]] || components=(audio wifi-bcm4350 wifi-bcm43602 touchbar camera touchid touchbar-menu)
 engine=$(command -v podman || command -v docker) || { echo "needs podman or docker" >&2; exit 1; }
 mkdir -p "$out"
 
@@ -17,7 +18,7 @@ for c in "${components[@]}"; do
   case $c in
     audio|wifi-bcm4350|wifi-bcm43602|touchbar) noarch+=("bash /src/$c/build.sh /out") ;;
     camera) noarch+=("python3 /src/camera/build.py --output /tmp/camera && cp /tmp/camera/*.noarch.rpm /tmp/camera/*.deb /out/") ;;
-    touchid) ;;
+    touchid|touchbar-menu) ;;
     *) echo "unknown component: $c" >&2; exit 1 ;;
   esac
 done
@@ -44,6 +45,11 @@ if [[ " ${components[*]} " == *" touchid "* ]]; then
     mv "$bundle-packages.tar.gz" "$out/"
   done
   rm -rf "$out/touchid"
+fi
+
+# Contains the Touch Bar renderer, so it is built for amd64.
+if [[ " ${components[*]} " == *" touchbar-menu "* ]]; then
+  bash "$root/touchbar-menu/build.sh" "$out"
 fi
 
 (cd "$out" && shopt -s nullglob && sha256sum -- *.rpm *.deb *.tar.gz > SHA256SUMS)

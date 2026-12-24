@@ -1,0 +1,32 @@
+#!/bin/bash
+# Touch Bar settings, in the style of nmtui.
+[ "$(id -u)" != 0 ] || { echo "Run it as your own user, without sudo: touchbar"; exit 1; }
+DIR=${XDG_CONFIG_HOME:-$HOME/.config}/t1bridge; CONF=$DIR/bar.conf; RENDERER=/usr/lib/t1bridge-touchbar-menu/renderer
+declare -A V=([main]=controls [fn]=hold [display]=on [keyboard]=on [switch]=on)
+[ -r "$CONF" ] && while IFS='=' read -r k v; do [ -n "$k" ] && [ -n "${V[$k]+x}" ] && V[$k]=$v; done < "$CONF"
+save() {
+  mkdir -p "$DIR" && for k in main fn display keyboard switch; do echo "$k=${V[$k]}"; done > "$CONF.new" && mv "$CONF.new" "$CONF"
+  if [ "$(readlink "$DIR/renderer")" != "$RENDERER" ]; then
+    [ -e "$DIR/renderer" ] && mv "$DIR/renderer" "$DIR/renderer.old"
+    ln -sfn "$RENDERER" "$DIR/renderer"
+  fi
+  systemctl --user restart t1-touchbar.service 2>/dev/null || whiptail --title "Touch Bar" --msgbox "Saved, but the Touch Bar service did not restart." 8 60
+}
+popup() { systemctl is-enabled -q touchbar-level.service 2>/dev/null && echo on || echo off; }
+[ "$1" = --apply ] && { save; exit; }
+while :; do
+  [ "${V[main]}" = fkeys ] && m="F1-F12" o="brightness" || m="Brightness buttons" o="F1-F12"
+  [ "${V[fn]}" = press ] && f="Press to switch rows" || f="Hold to show $o"
+  b=; for k in display keyboard switch; do [ "${V[$k]}" = on ] && b="$b, $k"; done; b=${b#, }
+  c=$(whiptail --title "Touch Bar" --cancel-button Quit --ok-button Select --default-item "${c:-1}" --menu "Changes apply at once." 15 66 5 \
+    1 "Main row        $m" 2 "Fn key          $f" 3 "Buttons         ${b:-Esc only}" 4 "Screen pop-up   $(popup)" 5 "Reset to defaults" 3>&1 1>&2 2>&3) || exit 0
+  case $c in
+    1) r=$(whiptail --title "Main row" --default-item "${V[main]}" --menu "What the Touch Bar shows normally:" 11 60 2 controls "Brightness buttons" fkeys "F1 to F12" 3>&1 1>&2 2>&3) && V[main]=$r && save;;
+    2) r=$(whiptail --title "Fn key" --default-item "${V[fn]}" --menu "How the Fn key works:" 11 60 2 hold "Show the other row while held" press "Each press switches the row" 3>&1 1>&2 2>&3) && V[fn]=$r && save;;
+    3) r=$(whiptail --title "Buttons" --separate-output --checklist "Space selects, Enter saves. Esc is always there." 12 60 3 \
+         display "Display brightness" "${V[display]}" keyboard "Keyboard light" "${V[keyboard]}" switch "F1-F12 switch at the right end" "${V[switch]}" 3>&1 1>&2 2>&3) && {
+         for k in display keyboard switch; do V[$k]=off; done; for k in $r; do V[$k]=on; done; save; };;
+    4) clear; [ "$(popup)" = on ] && a="disable" || a="enable"; echo "Screen pop-up: $a (fingerprint or password)"; sudo systemctl $a --now touchbar-level.service || { echo "Not changed. Press Enter."; read -r; };;
+    5) V=([main]=controls [fn]=hold [display]=on [keyboard]=on [switch]=on); save;;
+  esac
+done

@@ -1,0 +1,14 @@
+Package: t1bridge-touchbar-menu
+Version: @VERSION@
+Architecture: amd64
+Maintainer: @MAINTAINER@
+Depends: t1bridge (>= 0.1.12), whiptail, python3, @SHLIBS@
+Conflicts: dg-touchbar
+Replaces: dg-touchbar
+Section: utils
+Priority: optional
+Homepage: https://github.com/vfontanela/macbookpro14-linux-support
+Description: Touch Bar settings menu for T1Bridge
+ The "touchbar" menu chooses the main row, how Fn works and which buttons the
+ Touch Bar shows. Includes the Touch Bar renderer that follows it and an
+ optional brightness square for the text console.
